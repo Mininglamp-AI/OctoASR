@@ -25,10 +25,6 @@ LOCAL_MODELS_DIR = PROJECT_ROOT / "models"
 DEFAULT_ASR_MODEL = "OctoASR-1.7B-Instruct-1.0-MLX-8bit"
 DEFAULT_VAD_MODEL = "fsmn-vad-mlx"
 DEFAULT_MENTION_MODEL = "OctoMention-2B-Instruct-1.2-MLX-8bit"
-LEGACY_MENTION_MODELS = (
-    "OctoMention-2B-Instruct-1.0-MLX-8bit",
-    "OctoMention-2B-Instruct-1.1-MLX-8bit",
-)
 DEFAULT_MODEL_TYPE = "qwen3-asr"
 
 MODEL_TYPES = {
@@ -82,8 +78,6 @@ MODELSCOPE_CN_MODEL_URL_MAP = {
     model_name: f"https://modelscope.cn/models/{repo_id}"
     for model_name, repo_id in MODELSCOPE_REPO_MAP.items()
 }
-
-MENTION_AUTO_UPGRADE_CONFIG_KEY = "mention_auto_upgraded_to"
 
 GITHUB_RELEASE_BASE_URL = "https://github.com/Mininglamp-AI/octoasr/releases/download"
 

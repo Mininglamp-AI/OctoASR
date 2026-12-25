@@ -14,8 +14,6 @@ from octoasr.cli.utils.constants import (
     HF_REPO_MAP,
     HOMEBREW_MODELS_DIR,
     LOCAL_MODELS_DIR,
-    DEFAULT_MENTION_MODEL,
-    MENTION_AUTO_UPGRADE_CONFIG_KEY,
     MODELSCOPE_REPO_MAP,
     MODEL_TYPES,
     DEFAULT_MODEL_TYPE,
@@ -161,12 +159,16 @@ def restart_service_if_running() -> None:
         click.echo(warning("Failed to stop service, please restart manually: octoasr restart"))
         return
 
-    from octoasr.cli.commands.service import _start_daemon, get_configured_port
+    from octoasr.cli.commands.service import (
+        _prepare_mention_model,
+        _start_daemon,
+        get_configured_host,
+        get_configured_port,
+    )
 
     config = load_config()
-    port = get_configured_port()
-    debug = False
-    _start_daemon(config, port, debug)
+    mention_path = _prepare_mention_model(config)
+    _start_daemon(config, get_configured_host(), get_configured_port(), False, mention_path)
 
 
 @click.group(invoke_without_command=True)
@@ -224,10 +226,10 @@ def model_info():
         click.echo(f"  VAD:  {Path(config['models']['vad']).name}")
     else:
         click.echo(f"  VAD:  disabled")
+    auto_mention = config.get("server", {}).get("auto_mention", False)
+    click.echo(f"  Auto-mention: {'enabled' if auto_mention else 'disabled'}")
     if config["models"].get("mention"):
-        click.echo(f"  Mention: {Path(config['models']['mention']).name}")
-    else:
-        click.echo(f"  Mention: disabled")
+        click.echo(f"  Configured Mention model: {Path(config['models']['mention']).name}")
     print_footer()
 
 
@@ -272,7 +274,7 @@ def model_list():
         click.echo("\n  Mention Models:")
         for name, path in models["mention"]:
             marker = "*" if name == current_mention else " "
-            suffix = " (active)" if name == current_mention else ""
+            suffix = " (configured)" if name == current_mention else ""
             click.echo(f"    {marker} {name}{suffix}")
 
     print_footer()
@@ -319,26 +321,29 @@ def model_use(model_name: str, model_type: str):
                 found_path = path
                 break
 
+    config = load_config()
     if not found_path:
+        lower_name = model_name.lower()
+        if "mention" in lower_name or model_type == "mention":
+            if not config.get("server", {}).get("auto_mention", False):
+                raise click.ClickException("Auto-mention is disabled. Enable it before downloading a Mention model.")
         found_path = _download_known_model(model_name)
-        if found_path:
-            found_type = model_type
-            if found_type is None:
-                found_type = "vad" if "vad" in model_name.lower() or "fsmn" in model_name.lower() else "mention" if "mention" in model_name.lower() else "asr"
-        else:
+        if found_path and found_type is None:
+            if "vad" in lower_name or "fsmn" in lower_name:
+                found_type = "vad"
+            elif "mention" in lower_name:
+                found_type = "mention"
+            else:
+                found_type = "asr"
+        if not found_path:
             click.echo(error(f"Model not found: {model_name}"))
             click.echo(info("Run 'octoasr model list' to see available models"))
             raise SystemExit(1)
 
-    config = load_config()
     if found_type == "asr":
         switch_asr_model(config, model_name, found_path)
     else:
         config["models"][found_type] = str(found_path)
-        if found_type == "mention":
-            config.setdefault("migration", {})[
-                MENTION_AUTO_UPGRADE_CONFIG_KEY
-            ] = DEFAULT_MENTION_MODEL
         save_config(config)
 
     type_name = {"asr": "ASR", "vad": "VAD", "mention": "Mention"}[found_type]

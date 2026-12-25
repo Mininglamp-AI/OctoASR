@@ -219,7 +219,7 @@ def get_mention_model() -> Optional[MentionJudge]:
     to self-heal.
     """
     global _mention_model, _mention_last_fail_ts
-    if MENTION_MODEL_PATH is None:
+    if AUTO_MENTION_DISABLED or MENTION_MODEL_PATH is None:
         return None
     if _mention_model is not None:
         return _mention_model
@@ -261,7 +261,7 @@ async def lifespan(app: FastAPI):
     _model_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="octoasr-model")
     if LOAD_ON_STARTUP:
         await run_model_worker(get_model)
-        if MENTION_MODEL_PATH:
+        if MENTION_MODEL_PATH and not AUTO_MENTION_DISABLED:
             # Load the mention judge alongside the ASR model. A failed load is
             # swallowed inside get_mention_model (cooldown) and must not block
             # service startup.
@@ -471,7 +471,6 @@ async def transcribe_voice(
     disable_auto_mention: Optional[bool] = Form(None),
     authorization: Optional[str] = Header(None),
 ):
-    global AUTO_MENTION_DISABLED
     started_at = time.time()
     request_info: dict[str, Any] = {
         "audio_filename": audio.filename if audio is not None else None,
@@ -542,9 +541,7 @@ async def transcribe_voice(
     if mode == "edit_only" and not context_text:
         return await finalize(api_error(400, "context_text is required for edit_only mode", request=request))
 
-    if disable_auto_mention is not None:
-        AUTO_MENTION_DISABLED = disable_auto_mention
-    auto_mention_disabled = AUTO_MENTION_DISABLED
+    auto_mention_disabled = AUTO_MENTION_DISABLED or disable_auto_mention is True
     request_info["disable_auto_mention"] = auto_mention_disabled
 
     try:

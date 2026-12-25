@@ -76,7 +76,7 @@ def _detect_preferred_source() -> str:
     return "hf" if hf_latency <= ms_latency else "modelscope"
 
 
-def _is_model_complete(model_dir: Path) -> bool:
+def is_model_complete(model_dir: Path) -> bool:
     if not model_dir.exists() or not (model_dir / "config.json").exists():
         return False
     has_weights = (
@@ -100,14 +100,14 @@ def find_model_in_dirs(model_name: str, is_vad: bool = False) -> Optional[Path]:
         if not is_vad:
             # The model's own namespace (HF org), e.g. Mininglamp-2718/ or mlx-community/.
             candidate = models_dir / model_namespace(model_name) / model_name
-            if _is_model_complete(candidate):
+            if is_model_complete(candidate):
                 return candidate
             # Legacy layout: everything used to live under mlx-community/.
             candidate = models_dir / "mlx-community" / model_name
-            if _is_model_complete(candidate):
+            if is_model_complete(candidate):
                 return candidate
         candidate = models_dir / model_name
-        if _is_model_complete(candidate):
+        if is_model_complete(candidate):
             return candidate
     return None
 
@@ -142,7 +142,7 @@ def download_from_hf(model_name: str, target_dir: Path) -> Path:
                         "*.tiktoken", "*.txt", "*.yaml", "*.npz", "*.mvn"],
     )
 
-    if not _is_model_complete(local_dir):
+    if not is_model_complete(local_dir):
         raise RuntimeError(f"Download incomplete: model weights not found in {local_dir}")
 
     from .update_checker import record_model_sha
@@ -234,7 +234,7 @@ def download_from_modelscope(model_name: str, target_dir: Path) -> Path:
         monitor_thread.join(timeout=3)
         logging.getLogger("modelscope").setLevel(prev_level)
 
-    if not _is_model_complete(local_dir):
+    if not is_model_complete(local_dir):
         import shutil
         temp_dir = local_dir / "._____temp"
         if temp_dir.exists():
