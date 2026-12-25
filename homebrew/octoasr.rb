@@ -4,6 +4,7 @@ class Octoasr < Formula
   url "https://github.com/Mininglamp-AI/octoasr/archive/refs/tags/v0.1.7.tar.gz"
   sha256 ""
   license "MIT"
+  preserve_rpath
 
   bottle do
     root_url "https://github.com/Mininglamp-AI/octoasr/releases/download/v0.1.7"
