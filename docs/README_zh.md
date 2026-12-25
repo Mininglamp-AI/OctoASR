@@ -187,6 +187,8 @@ octoasr start        # 启动服务（若尚未启动）
 octoasr mentions     # 在浏览器中打开管理页面
 ```
 
+群聊自动 `@` 默认关闭，旧配置没有开关时也按关闭处理。使用 `octoasr start --auto-mention` 或 `octoasr restart --auto-mention` 开启。开启时会先检查本地 Mention 模型，缺少时才下载默认模型。使用 `octoasr restart --no-auto-mention` 关闭，已下载的模型会保留。之后重启会记住开关设置。
+
 > 📖 完整说明：[提及替换](mentions/README_zh.md)
 
 ---

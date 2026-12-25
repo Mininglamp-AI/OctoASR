@@ -34,14 +34,13 @@ from octoasr.cli.utils.constants import (
     DEFAULT_MODEL_TYPE,
     DEFAULT_HOST,
     DEFAULT_PORT,
-    LEGACY_MENTION_MODELS,
+    DEFAULT_VAD_MODEL,
     LOG_FILE,
     CONFIG_DIR,
     LOG_DIR,
-    MENTION_AUTO_UPGRADE_CONFIG_KEY,
     MODEL_TYPES,
 )
-from octoasr.cli.utils.download import ensure_default_models, ensure_model, find_model_in_dirs
+from octoasr.cli.utils.download import ensure_default_models, ensure_model, find_model_in_dirs, is_model_complete
 
 
 def get_configured_port() -> int:
@@ -70,12 +69,6 @@ def _do_init() -> dict:
         config["models"]["vad"] = str(vad_path)
     else:
         config["models"]["vad"] = None
-    try:
-        mention_path = ensure_model(DEFAULT_MENTION_MODEL, is_vad=False)
-        config["models"]["mention"] = str(mention_path)
-    except SystemExit:
-        click.echo(warning("Mention model unavailable, continuing without semantic @mention judge"))
-        config["models"]["mention"] = None
     save_config(config)
 
     asr_name = Path(config["models"]["asr"]).name
@@ -84,9 +77,6 @@ def _do_init() -> dict:
     if config["models"].get("vad"):
         vad_name = Path(config["models"]["vad"]).name
         click.echo(f"    VAD model: {vad_name}")
-    if config["models"].get("mention"):
-        mention_name = Path(config["models"]["mention"]).name
-        click.echo(f"    Mention model: {mention_name}")
     click.echo(f"    Port: {config['server']['port']}")
 
     return config
@@ -106,54 +96,37 @@ def _check_service_health(port: int, timeout: float = 2.0) -> tuple[bool, str]:
         return False, str(e)
 
 
-def _maybe_auto_upgrade_legacy_mention_model(config: dict) -> None:
-    """Auto-upgrade legacy mention model once, while preserving user choice.
+def _prepare_mention_model(config: dict) -> str | None:
+    """Resolve the Mention path for this run when auto-mention is enabled."""
+    if not config.get("server", {}).get("auto_mention", False):
+        return None
 
-    Existing users should move to the current default Mention model after a
-    Homebrew/code upgrade, but old model files must stay untouched and a later
-    manual switch back to an older model should remain stable. The migration
-    marker makes this a one-time automatic action per default version.
-    """
-    mention_config = config.get("models", {}).get("mention")
-    if not mention_config:
-        return
+    configured_path = config["models"].get("mention")
+    if configured_path:
+        mention_path = Path(configured_path).expanduser()
+        if is_model_complete(mention_path):
+            return str(mention_path)
 
-    mention_path = Path(mention_config).expanduser()
-    mention_name = mention_path.name
-    if mention_name not in LEGACY_MENTION_MODELS:
-        return
-
-    migration = config.setdefault("migration", {})
-    previous_auto_upgrade = migration.get(MENTION_AUTO_UPGRADE_CONFIG_KEY)
-    if previous_auto_upgrade == DEFAULT_MENTION_MODEL:
-        return
-    if previous_auto_upgrade and mention_name != previous_auto_upgrade:
-        return
-
-    if not mention_path.exists():
-        return
-
-    click.echo(info(
-        f"Legacy Mention model detected ({mention_name}), upgrading to {DEFAULT_MENTION_MODEL}..."
-    ))
     try:
-        upgraded_path = ensure_model(DEFAULT_MENTION_MODEL, is_vad=False)
+        mention_path = ensure_model(DEFAULT_MENTION_MODEL, is_vad=False)
     except SystemExit:
-        click.echo(warning(
-            "Mention model auto-upgrade failed; continuing with existing legacy model"
-        ))
-        return
+        click.echo(warning("Auto-mention is enabled but the model is unavailable; starting ASR without auto-mention"))
+        return None
 
-    config["models"]["mention"] = str(upgraded_path)
-    migration[MENTION_AUTO_UPGRADE_CONFIG_KEY] = DEFAULT_MENTION_MODEL
+    config["models"]["mention"] = str(mention_path)
     save_config(config)
-    click.echo(success(f"Mention model upgraded: {DEFAULT_MENTION_MODEL}"))
+    return str(mention_path)
 
 
 @click.command()
 @click.option("--host", default=None, help="Host/IP to bind service to")
 @click.option("--foreground", "-f", is_flag=True, help="Run in foreground (for debugging)")
 @click.option("--debug", "-d", is_flag=True, help="Debug mode (log transcription results)")
+@click.option(
+    "--auto-mention/--no-auto-mention",
+    default=None,
+    help="Enable or disable automatic @mentions and save the setting.",
+)
 @click.option(
     "--disable_auto_mention",
     "--disable-auto-mention",
@@ -162,61 +135,24 @@ def _maybe_auto_upgrade_legacy_mention_model(config: dict) -> None:
     show_default=True,
     help="Disable semantic auto-@ for this service run",
 )
-def start(host: str | None, foreground: bool, debug: bool, disable_auto_mention: bool = False):
+def start(host: str | None, foreground: bool, debug: bool, auto_mention: bool | None, disable_auto_mention: bool):
     """Start OctoASR service (auto-init on first run)"""
 
-    if not config_exists():
-        click.echo(info("First run, initializing..."))
-        _do_init()
-        click.echo("")
+    if auto_mention is not None and disable_auto_mention:
+        raise click.UsageError("Use either --auto-mention/--no-auto-mention or --disable-auto-mention true.")
 
     config = load_config()
     host = host or config.get("server", {}).get("host", DEFAULT_HOST)
     port = config.get("server", {}).get("port", DEFAULT_PORT)
-
-    asr_path = Path(config.get("models", {}).get("asr", ""))
-    model_type_key = config.get("models", {}).get("type", DEFAULT_MODEL_TYPE)
-    spec = MODEL_TYPES.get(model_type_key, {})
-    model_name = spec.get("default_model", asr_path.name)
-    if not find_model_in_dirs(model_name, is_vad=False):
-        click.echo(info("ASR model not found or incomplete, downloading..."))
-        asr_path = ensure_model(model_name, is_vad=False)
-        config["models"]["asr"] = str(asr_path)
-        save_config(config)
-
-    from octoasr.cli.utils.constants import DEFAULT_VAD_MODEL
-    if not find_model_in_dirs(DEFAULT_VAD_MODEL, is_vad=True):
-        click.echo(info("VAD model not found or incomplete, downloading..."))
-        try:
-            vad_path = ensure_model(DEFAULT_VAD_MODEL, is_vad=True)
-            config["models"]["vad"] = str(vad_path)
-            save_config(config)
-        except SystemExit:
-            click.echo(warning("VAD model unavailable, continuing without VAD"))
-            config["models"]["vad"] = None
-            save_config(config)
-
-    _maybe_auto_upgrade_legacy_mention_model(config)
-
-    mention_config = config.get("models", {}).get("mention")
-    mention_name = Path(mention_config).name if mention_config else ""
-    mention_path = Path(mention_config).expanduser() if mention_config else None
-    if not mention_config or "mention" not in mention_name.lower() or not mention_path.exists():
-        click.echo(info("Mention model not configured, downloading default..."))
-        try:
-            mention_path = ensure_model(DEFAULT_MENTION_MODEL, is_vad=False)
-            config["models"]["mention"] = str(mention_path)
-            save_config(config)
-        except SystemExit:
-            click.echo(warning("Mention model unavailable, continuing without semantic @mention judge"))
-            config["models"]["mention"] = None
-            save_config(config)
 
     pid = get_pid()
     if pid:
         healthy, health_msg = _check_service_health(port)
         if healthy:
             click.echo(warning(f"OctoASR service is already running (PID: {pid})"))
+            if auto_mention is not None:
+                option = "--auto-mention" if auto_mention else "--no-auto-mention"
+                click.echo(info(f"Run 'octoasr restart {option}' to apply the setting."))
             return
         else:
             port_info = get_port_process(port)
@@ -242,16 +178,47 @@ def start(host: str | None, foreground: bool, debug: bool, disable_auto_mention:
         click.echo(f"      2. Or change port: octoasr port <port>")
         raise SystemExit(1)
 
+    if not config_exists():
+        click.echo(info("First run, initializing..."))
+        config = _do_init()
+        click.echo("")
+
+    if auto_mention is not None:
+        config.setdefault("server", {})["auto_mention"] = auto_mention
+        save_config(config)
+
+    asr_path = Path(config.get("models", {}).get("asr", ""))
+    model_type_key = config.get("models", {}).get("type", DEFAULT_MODEL_TYPE)
+    spec = MODEL_TYPES.get(model_type_key, {})
+    model_name = spec.get("default_model", asr_path.name)
+    if not find_model_in_dirs(model_name, is_vad=False):
+        click.echo(info("ASR model not found or incomplete, downloading..."))
+        asr_path = ensure_model(model_name, is_vad=False)
+        config["models"]["asr"] = str(asr_path)
+        save_config(config)
+
+    if not find_model_in_dirs(DEFAULT_VAD_MODEL, is_vad=True):
+        click.echo(info("VAD model not found or incomplete, downloading..."))
+        try:
+            vad_path = ensure_model(DEFAULT_VAD_MODEL, is_vad=True)
+            config["models"]["vad"] = str(vad_path)
+            save_config(config)
+        except SystemExit:
+            click.echo(warning("VAD model unavailable, continuing without VAD"))
+            config["models"]["vad"] = None
+            save_config(config)
+
+    mention_path = None if disable_auto_mention else _prepare_mention_model(config)
     if foreground:
-        _run_server(config, host, port, debug, disable_auto_mention)
+        _run_server(config, host, port, debug, mention_path)
     else:
-        _start_daemon(config, host, port, debug, disable_auto_mention)
+        _start_daemon(config, host, port, debug, mention_path)
 
     from octoasr.cli.utils.update_checker import check_and_notify
     check_and_notify()
 
 
-def _run_server(config: dict, host: str, port: int, debug: bool = False, disable_auto_mention: bool = False):
+def _run_server(config: dict, host: str, port: int, debug: bool, mention_path: str | None):
     model_type_key = config.get("models", {}).get("type", DEFAULT_MODEL_TYPE)
     spec = MODEL_TYPES.get(model_type_key, {})
     asr_name = Path(config["models"]["asr"]).name
@@ -274,12 +241,11 @@ def _run_server(config: dict, host: str, port: int, debug: bool = False, disable
 
     server.MODEL_PATH = config["models"]["asr"]
     server.VAD_MODEL_PATH = config["models"].get("vad")
-    server.MENTION_MODEL_PATH = config["models"].get("mention")
+    server.MENTION_MODEL_PATH = mention_path
     server.HOST = host
     server.PORT = port
     server.LOAD_ON_STARTUP = config.get("server", {}).get("load_on_startup", True)
     server.DEBUG_MODE = debug
-    server.AUTO_MENTION_DISABLED = disable_auto_mention
 
     model_type_key = config.get("models", {}).get("type", DEFAULT_MODEL_TYPE)
     spec = MODEL_TYPES.get(model_type_key)
@@ -289,7 +255,7 @@ def _run_server(config: dict, host: str, port: int, debug: bool = False, disable
     uvicorn.run(server.app, host=host, port=port, log_level="info")
 
 
-def _start_daemon(config: dict, host: str, port: int, debug: bool = False, disable_auto_mention: bool = False):
+def _start_daemon(config: dict, host: str, port: int, debug: bool, mention_path: str | None):
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
     daemon_path = Path(__file__).parent.parent / "daemon.py"
@@ -306,8 +272,8 @@ def _start_daemon(config: dict, host: str, port: int, debug: bool = False, disab
     ]
     if config["models"].get("vad"):
         cmd.extend(["--vad", config["models"]["vad"]])
-    if config["models"].get("mention"):
-        cmd.extend(["--mention", config["models"]["mention"]])
+    if mention_path:
+        cmd.extend(["--mention", mention_path])
 
     model_type_key = config.get("models", {}).get("type", DEFAULT_MODEL_TYPE)
     spec = MODEL_TYPES.get(model_type_key)
@@ -318,8 +284,6 @@ def _start_daemon(config: dict, host: str, port: int, debug: bool = False, disab
         cmd.append("--load-on-startup")
     if debug:
         cmd.append("--debug")
-    if disable_auto_mention:
-        cmd.append("--disable-auto-mention")
 
     with open(LOG_FILE, "a") as log:
         process = subprocess.Popen(
@@ -364,8 +328,13 @@ def stop():
 
 @click.command()
 @click.option("--debug", "-d", is_flag=True, help="Debug mode (log transcription results)")
+@click.option(
+    "--auto-mention/--no-auto-mention",
+    default=None,
+    help="Enable or disable automatic @mentions and save the setting.",
+)
 @click.pass_context
-def restart(ctx, debug: bool):
+def restart(ctx, debug: bool, auto_mention: bool | None):
     """Restart OctoASR service"""
 
     pid = get_pid()
@@ -377,7 +346,7 @@ def restart(ctx, debug: bool):
         click.echo(success("Service stopped"))
 
     click.echo(info("Starting service..."))
-    ctx.invoke(start, host=None, foreground=False, debug=debug, disable_auto_mention=False)
+    ctx.invoke(start, host=None, foreground=False, debug=debug, auto_mention=auto_mention)
 
 
 @click.command()

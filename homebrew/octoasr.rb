@@ -48,7 +48,8 @@ class Octoasr < Formula
     <<~EOS
       OctoASR installed successfully!
 
-      ASR, VAD, and Mention models will be downloaded automatically on first run (several GB).
+      The first run downloads the ASR and VAD models as needed.
+      Enable automatic @mentions with octoasr restart --auto-mention to set up the Mention model.
 
       Quick start:
         octoasr start              # Start service (auto-downloads models on first run)

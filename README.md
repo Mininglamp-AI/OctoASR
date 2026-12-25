@@ -188,6 +188,8 @@ octoasr start        # Start the service (if not running)
 octoasr mentions     # Open the management page in your browser
 ```
 
+Group-chat automatic @mentions are off by default, including after upgrading from a configuration without this setting. Enable them with `octoasr start --auto-mention` or `octoasr restart --auto-mention`. OctoASR checks for a local Mention model when enabled and downloads the default model if needed. Use `octoasr restart --no-auto-mention` to disable the feature and keep the downloaded model. Subsequent restarts remember the setting.
+
 > 📖 Full guide: [Mentions](docs/mentions/README.md)
 
 ---
