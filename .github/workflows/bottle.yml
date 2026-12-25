@@ -1,82 +1,35 @@
-name: Build Homebrew Bottles
+name: Verify OctoASR bottle on macOS 15
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - ci/verify-sequoia-preserve-rpath
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  create-release:
+  prepare-source:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.source.outputs.version }}
       source_sha256: ${{ steps.source.outputs.sha256 }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-
-      - name: Get version from tag
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Download source tarball and compute SHA256
+          persist-credentials: false
+      - name: Compute source version and SHA256
         id: source
         run: |
-          curl -sL "https://github.com/${{ github.repository }}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz" -o source.tar.gz
-          SHA256=$(sha256sum source.tar.gz | cut -d' ' -f1)
-          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
-
-      - name: Extract tag annotation as release notes
-        id: notes
-        run: |
-          # Annotated-tag message body (subject + body), empty for lightweight tags.
-          NOTES=$(git for-each-ref "refs/tags/${GITHUB_REF_NAME}" --format='%(contents)')
-          if [ -n "$(echo "$NOTES" | tr -d '[:space:]')" ]; then
-            echo "has_notes=true" >> "$GITHUB_OUTPUT"
-            {
-              echo "body<<__NOTES_EOF__"
-              echo "$NOTES"
-              echo "__NOTES_EOF__"
-            } >> "$GITHUB_OUTPUT"
-          else
-            echo "has_notes=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
-          NOTES_BODY: ${{ steps.notes.outputs.body }}
-        run: |
-          if [ "$HAS_NOTES" = "true" ]; then
-            printf '%s' "$NOTES_BODY" > release_notes.md
-            gh release create "${{ github.ref_name }}" \
-              --repo "${{ github.repository }}" \
-              --title "v${{ steps.version.outputs.version }}" \
-              --notes-file release_notes.md \
-              --draft
-          else
-            gh release create "${{ github.ref_name }}" \
-              --repo "${{ github.repository }}" \
-              --title "v${{ steps.version.outputs.version }}" \
-              --generate-notes \
-              --draft
-          fi
+          python3 -c 'from octoasr import __version__; print("version=" + __version__)' >> "$GITHUB_OUTPUT"
+          curl -fsSL "https://github.com/${{ github.repository }}/archive/refs/tags/v0.1.47.tar.gz" -o source.tar.gz
+          echo "sha256=$(sha256sum source.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   bottle:
-    needs: create-release
+    needs: prepare-source
     strategy:
       matrix:
         include:
-          - os: xcode-27
-            tag: arm64_golden_gate
-          - os: macos-26
-            tag: arm64_tahoe
           - os: macos-15
             tag: arm64_sequoia
     runs-on: ${{ matrix.os }}
@@ -86,9 +39,9 @@ jobs:
 
       - name: Tap and prepare formula
         env:
-          VERSION: ${{ needs.create-release.outputs.version }}
-          SOURCE_SHA256: ${{ needs.create-release.outputs.source_sha256 }}
-          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.prepare-source.outputs.version }}
+          SOURCE_SHA256: ${{ needs.prepare-source.outputs.source_sha256 }}
+          TAG_NAME: v0.1.47
           REPO: ${{ github.repository }}
         run: |
           brew tap Mininglamp-AI/tap
@@ -354,6 +307,13 @@ jobs:
           print(f"mininglamp-cider {actual}: native extension loaded")
           PY
 
+      - name: Verify OctoASR and llguidance
+        run: |
+          brew test Mininglamp-AI/tap/octoasr
+          FORMULA_PREFIX="$(brew --prefix Mininglamp-AI/tap/octoasr)"
+          "$FORMULA_PREFIX/libexec/venv/bin/python3" -c 'import llguidance; print(llguidance.__file__)'
+          otool -D "$FORMULA_PREFIX/libexec/venv/lib/python3.12/site-packages/llguidance/_lib.abi3.so" | grep -Fx '@rpath/llguidance._lib.abi3.so'
+
       - name: Build bottle
         run: |
           brew bottle --no-rebuild --json Mininglamp-AI/tap/octoasr
@@ -378,176 +338,3 @@ jobs:
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
           echo "filename=$BOTTLE_FILE" >> "$GITHUB_OUTPUT"
           echo "Bottle: $BOTTLE_FILE (SHA256: $SHA256)"
-
-      - name: Upload bottle to Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${{ github.ref_name }}" --clobber \
-            --repo "${{ github.repository }}" \
-            "${{ steps.bottle_info.outputs.filename }}"
-
-  update-tap:
-    needs: [create-release, bottle]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download bottles and collect SHA256
-        id: collect
-        env:
-          VERSION: ${{ needs.create-release.outputs.version }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release download "v${VERSION}" \
-            --repo "${{ github.repository }}" \
-            --pattern "*.bottle.tar.gz" \
-            --dir ./bottles
-
-          cd bottles
-          for tag in arm64_golden_gate arm64_tahoe arm64_sequoia; do
-            FILE="octoasr-${VERSION}.${tag}.bottle.tar.gz"
-            SHA=$(sha256sum "$FILE" | cut -d' ' -f1)
-            echo "${tag}_sha256=$SHA" >> "$GITHUB_OUTPUT"
-            echo "${tag}: $SHA"
-          done
-
-      - name: Generate and push formula
-        env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          VERSION: ${{ needs.create-release.outputs.version }}
-          SOURCE_SHA256: ${{ needs.create-release.outputs.source_sha256 }}
-          GOLDEN_GATE_SHA256: ${{ steps.collect.outputs.arm64_golden_gate_sha256 }}
-          TAHOE_SHA256: ${{ steps.collect.outputs.arm64_tahoe_sha256 }}
-          SEQUOIA_SHA256: ${{ steps.collect.outputs.arm64_sequoia_sha256 }}
-        run: |
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/Mininglamp-AI/homebrew-tap.git" tap-repo
-          cd tap-repo
-
-          cat > Formula/octoasr.rb << EOF
-          class Octoasr < Formula
-            CIDER_VERSION = "0.8.0.post1"
-            MLX_PACKAGES = %w[
-              mlx==0.32.0
-              mlx-metal==0.32.0
-              mlx-lm==0.31.3
-              mlx-audio==0.4.7
-              mlx-vlm==0.6.10
-            ].freeze
-
-            desc "Local speech-to-text service powered by MLX, optimized for Apple Silicon"
-            homepage "https://github.com/Mininglamp-AI/octoasr"
-            url "https://github.com/Mininglamp-AI/octoasr/archive/refs/tags/v${VERSION}.tar.gz"
-            sha256 "${SOURCE_SHA256}"
-            license "MIT"
-            preserve_rpath
-
-            bottle do
-              root_url "https://github.com/Mininglamp-AI/octoasr/releases/download/v${VERSION}"
-              sha256 cellar: :any_skip_relocation, arm64_golden_gate: "${GOLDEN_GATE_SHA256}"
-              sha256 cellar: :any_skip_relocation, arm64_tahoe: "${TAHOE_SHA256}"
-              sha256 cellar: :any_skip_relocation, arm64_sequoia: "${SEQUOIA_SHA256}"
-            end
-
-            depends_on "ffmpeg"
-            depends_on "python@3.12"
-            depends_on :macos => :monterey
-            depends_on :arch => :arm64
-
-            def install
-              venv = libexec/"venv"
-              system Formula["python@3.12"].opt_bin/"python3.12", "-m", "venv", venv
-              system venv/"bin/pip", "install", "--retries", "3", "--timeout", "120", "--upgrade", "pip"
-              system venv/"bin/pip", "install", "--retries", "3", "--timeout", "120", buildpath
-              system venv/"bin/pip", "install", "--retries", "3", "--timeout", "120", *MLX_PACKAGES
-
-              site_packages = Dir[venv/"lib/python*/site-packages"].first
-
-              if cider_supported?
-                system venv/"bin/pip", "install", "--retries", "3", "--timeout", "120", "mininglamp-cider==#{CIDER_VERSION}"
-                system venv/"bin/python3", "-m", "pip", "freeze"
-                repair_cider_rpaths(site_packages)
-                system venv/"bin/python3", "-c", "import cider.lib._cider_prim"
-              else
-                ohai "Skipping optional Cider acceleration; requires macOS 26 on Apple Silicon"
-              end
-
-              cp_r "core", site_packages
-              cp_r "utils", site_packages
-              cp "server.py", site_packages
-
-              # The @mention judge reads versioned prompts from docs/mention_prompts/.
-              # Keep docs/prompt.txt as a fallback for custom/unknown mention models.
-              (Pathname(site_packages)/"docs").mkpath
-              cp "docs/prompt.txt", "#{site_packages}/docs/prompt.txt"
-              cp_r "docs/mention_prompts", "#{site_packages}/docs/mention_prompts"
-
-              (bin/"octoasr").write <<~SH
-                #!/bin/bash
-                SCRIPT_PATH="\$0"
-                if [ -L "\$0" ]; then
-                    SCRIPT_PATH="\$(readlink -f "\$0" 2>/dev/null || readlink "\$0")"
-                fi
-                FORMULA_PREFIX="\$(cd "\$(dirname "\$SCRIPT_PATH")/.." && pwd)"
-                exec "\${FORMULA_PREFIX}/libexec/venv/bin/python3" -m octoasr.cli.main "\$@"
-              SH
-              chmod 0755, bin/"octoasr"
-            end
-
-            def caveats
-              <<~EOS
-                OctoASR installed successfully!
-
-                The first run downloads the ASR and VAD models as needed.
-                Enable automatic @mentions with octoasr restart --auto-mention to set up the Mention model.
-
-                Quick start:
-                  octoasr start              # Start service (auto-downloads models on first run)
-                  octoasr transcribe a.wav   # Transcribe audio
-                  octoasr model list         # List models
-
-                Service management:
-                  octoasr start / stop / restart / status
-
-                Model storage: ~/.octoasr/models/
-                Service address: http://127.0.0.1:8787
-              EOS
-            end
-
-            test do
-              assert_match "${VERSION}", shell_output("#{bin}/octoasr --version")
-            end
-
-            private
-
-            def cider_supported?
-              OS.mac? &&
-                MacOS.version.to_s.split(".").first.to_i >= 26 &&
-                Hardware::CPU.arm?
-            end
-
-            def repair_cider_rpaths(site_packages)
-              cider_lib = Pathname(site_packages)/"cider/lib"
-              ["_cider_prim.cpython-312-darwin.so", "libcider_prim_lib.dylib"].each do |name|
-                binary = cider_lib/name
-                system "install_name_tool", "-add_rpath", "@loader_path/../../mlx/lib", binary
-                system "codesign", "--force", "--sign", "-", binary
-              end
-            end
-          end
-          EOF
-
-          echo "=== Generated formula ==="
-          cat Formula/octoasr.rb
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Formula/octoasr.rb
-          git commit -m "Update octoasr to ${VERSION}"
-          git push
-
-      - name: Publish Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release edit "${{ github.ref_name }}" \
-            --repo "${{ github.repository }}" \
-            --draft=false
