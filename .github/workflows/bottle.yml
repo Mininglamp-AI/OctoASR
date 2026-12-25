@@ -110,6 +110,11 @@ jobs:
           text = path.read_text()
           text = text.replace("docs/prompt_v3.txt", "docs/prompt.txt")
 
+          if not re.search(r"^  preserve_rpath[ \t]*$", text, re.MULTILINE):
+              text, count = re.subn(r"^(  license .+)$", r"\1\n  preserve_rpath", text, count=1, flags=re.MULTILINE)
+              if not count:
+                  raise SystemExit("Could not add preserve_rpath to the OctoASR formula")
+
           old_prompt_block = (
               '    # The @mention judge reads its system prompt from docs/prompt.txt.\n'
               '    # docs/ is not otherwise packaged, so copy just this file next to core/.\n'
@@ -433,6 +438,7 @@ jobs:
             url "https://github.com/Mininglamp-AI/octoasr/archive/refs/tags/v${VERSION}.tar.gz"
             sha256 "${SOURCE_SHA256}"
             license "MIT"
+            preserve_rpath
 
             bottle do
               root_url "https://github.com/Mininglamp-AI/octoasr/releases/download/v${VERSION}"
